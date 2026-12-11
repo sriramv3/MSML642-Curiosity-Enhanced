@@ -4,20 +4,16 @@ import json
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
-
 import gymnasium as gym
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
-
 from stable_baselines3 import PPO
 from stable_baselines3.common.policies import ActorCriticPolicy
 from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
-
 from curiosity_ppo import make_env
-from exploration_simulation import ExplorationEnv
+from robot_exploration_env import ExplorationEnv
 from frontier_policy import bfs_action
-
 from evaluation_protocol import (
     TRAIN_MAPS,
     TUNING_MAPS,
@@ -88,14 +84,11 @@ class LocalMapFeatures(BaseFeaturesExtractor):
             (self.radius,) * 4
         )
 
-        local = padded.permute(0, 2, 3, 1)[
-            torch.arange(
-                batch,
-                device=observations.device
-            )[:, None, None],
-            rows[:, None, None] + self.offsets[None, :, None],
-            cols[:, None, None] + self.offsets[None, None, :],
-        ]
+        batch_indices = torch.arange(batch, device=observations.device)
+        crop_rows = rows[:, None, None] + self.offsets[None, :, None]
+        crop_columns = cols[:, None, None] + self.offsets[None, None, :]
+        channels_last = padded.permute(0, 2, 3, 1)
+        local = channels_last[batch_indices[:, None, None], crop_rows, crop_columns]
 
         return local.reshape(batch, -1)
 
@@ -185,7 +178,7 @@ def frontier_action(observation):
 def rollout(env, choose_action, map_seed):
     observation, info = env.reset(seed=map_seed)
 
-    counts = Counter()
+    action_counts = Counter()
     collision_actions = Counter()
 
     target_reached = (
@@ -201,7 +194,7 @@ def rollout(env, choose_action, map_seed):
             outcome = "no_frontier"
             break
 
-        counts[ACTION_NAMES[action]] += 1
+        action_counts[ACTION_NAMES[action]] += 1
 
         collisions = info["collisions"]
 
@@ -231,7 +224,7 @@ def rollout(env, choose_action, map_seed):
         "collisions": info["collisions"],
         "unique_positions": len(set(env.unwrapped.path)),
         **{
-            f"action_{name}": counts[name]
+            f"action_{name}": action_counts[name]
             for name in ACTION_NAMES
         },
         **{
@@ -294,24 +287,15 @@ def policy_results(
         SimpleNamespace(**ENVIRONMENT)
     )
 
-    rows = []
+    def choose_action(observation):
+        action, _ = model.predict(observation, deterministic=deterministic)
+        return int(action)
 
+    rows = []
     try:
         for index, seed in enumerate(maps):
             torch.manual_seed(seed)
-
-            rows.append(
-                rollout(
-                    env,
-                    lambda obs: int(
-                        model.predict(
-                            obs,
-                            deterministic=deterministic
-                        )[0]
-                    ),
-                    seed
-                )
-            )
+            rows.append(rollout(env, choose_action, seed))
 
             if index == 0 and trajectory is not None:
                 save_trajectory(env, trajectory)
@@ -485,19 +469,15 @@ def evaluate(output, train_seeds):
         by_mode[mode] = rows
         tuning_rows.extend(rows)
 
-    selected_mode = max(
-        by_mode,
-        key=lambda mode: (
-            np.mean([
-                row["success"]
-                for row in by_mode[mode]
-            ]),
-            np.mean([
-                row["coverage"]
-                for row in by_mode[mode]
-            ]),
-        )
-    )
+    mode_scores = {}
+    for mode, rows in by_mode.items():
+        success_rate = np.mean([row["success"] for row in rows])
+        mean_coverage = np.mean([row["coverage"] for row in rows])
+        mode_scores[mode] = (success_rate, mean_coverage)
+    def tuning_score(mode):
+        return mode_scores[mode]
+
+    selected_mode = max(mode_scores, key=tuning_score)
 
     save_csv(
         output / "tuning_results.csv",

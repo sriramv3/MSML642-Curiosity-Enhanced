@@ -17,19 +17,25 @@ class EvaluationConfig:
     ppo_rollout_steps: int = 512
 
     def environment_kwargs(self):
-        return {key: getattr(self, key) for key in
-                ('grid_size', 'sensor_radius', 'max_steps', 'target_coverage')}
+        return {
+            "grid_size": self.grid_size,
+            "sensor_radius": self.sensor_radius,
+            "max_steps": self.max_steps,
+            "target_coverage": self.target_coverage,
+        }
 
 
 def validate_protocol(train_maps=TRAIN_MAPS, tuning_maps=TUNING_MAPS,
                       test_maps=TEST_MAPS, training_seeds=TRAIN_SEEDS,
                       config=EvaluationConfig()):
-    sets = [set(s) for s in (train_maps, tuning_maps, test_maps)]
-    if any(not s for s in sets) or any(len(x) != len(set(x)) for x in
-                                       (train_maps, tuning_maps, test_maps)):
-        raise ValueError('Map splits must be nonempty and contain unique seeds')
-    if sets[0] & sets[1] or sets[0] & sets[2] or sets[1] & sets[2]:
-        raise ValueError('Training, tuning, and test map sets must be disjoint')
+    assigned_maps = set()
+    for split in (train_maps, tuning_maps, test_maps):
+        unique_maps = set(split)
+        if not unique_maps or len(unique_maps) != len(split):
+            raise ValueError("Map splits must be nonempty and contain unique seeds")
+        if assigned_maps.intersection(unique_maps):
+            raise ValueError("Training, tuning, and test map sets must be disjoint")
+        assigned_maps.update(unique_maps)
     if len(set(training_seeds)) != len(training_seeds) or len(training_seeds) < 2:
         raise ValueError('Use multiple unique training seeds')
     if config.ppo_timesteps < config.ppo_rollout_steps:

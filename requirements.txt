@@ -1,0 +1,5 @@
+stable-baselines3==2.9.2
+gymnasium==1.4.0
+torch==2.13.0
+numpy==2.5.1
+matplotlib==3.10.7

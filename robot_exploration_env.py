@@ -4,6 +4,13 @@ import gymnasium as gym
 from gymnasium import spaces
 
 
+UNKNOWN = -1
+FLOOR = 0
+WALL = 1
+VISITED = 2
+ROBOT = 3
+
+
 class ExplorationEnv(gym.Env):
     metadata = {"render_modes": ["human", "rgb_array"]}
     MOVES = ((-1, 0), (1, 0), (0, -1), (0, 1))
@@ -24,7 +31,7 @@ class ExplorationEnv(gym.Env):
         self.render_mode = render_mode
         self.action_space = spaces.Discrete(4)
         self.observation_space = spaces.Box(
-            low=-1, high=3, shape=(grid_size, grid_size), dtype=np.int8
+            low=UNKNOWN, high=ROBOT, shape=(grid_size, grid_size), dtype=np.int8
         )
         self.grid = None
         self.known = None
@@ -46,15 +53,14 @@ class ExplorationEnv(gym.Env):
             for dr, dc in ExplorationEnv.MOVES:
                 rr, cc = r + dr, c + dc
                 if (0 <= rr < height and 0 <= cc < width
-                    and grid[rr, cc] == 0 and (rr, cc) not in seen):
+                    and grid[rr, cc] == FLOOR and (rr, cc) not in seen):
                     seen.add((rr, cc))
                     queue.append((rr, cc))
         return seen
 
     def _generate_map(self):
-        """Create a connected floor plan from random rooms and corridors."""
         n = self.grid_size
-        grid = np.ones((n, n), dtype=np.int8)  # 1=wall, 0=floor
+        grid = np.ones((n, n), dtype=np.int8)
         centers = []
         room_count = int(self.np_random.integers(5, 9))
         max_room = max(4, n // 3)
@@ -66,7 +72,7 @@ class ExplorationEnv(gym.Env):
             grid[r:r + h, c:c + w] = 0
             centers.append((r + h // 2, c + w // 2))
 
-        # Link room centers with L-shaped corridors, guaranteeing connectivity.
+
         for (r1, c1), (r2, c2) in zip(centers[:-1], centers[1:]):
             if self.np_random.integers(2) == 0:
                 grid[min(r1, r2):max(r1, r2) + 1, c1] = 0
@@ -75,7 +81,7 @@ class ExplorationEnv(gym.Env):
                 grid[r1, min(c1, c2):max(c1, c2) + 1] = 0
                 grid[min(r1, r2):max(r1, r2) + 1, c2] = 0
 
-        # Insert a few pillars only if they do not disconnect the floor plan.
+
         for _ in range(n // 2):
             floors = np.argwhere(grid[1:-1, 1:-1] == 0)
             if len(floors) < 2:
@@ -83,24 +89,26 @@ class ExplorationEnv(gym.Env):
             idx = int(self.np_random.integers(len(floors)))
             r, c = floors[idx] + 1
             grid[r, c] = 1
-            remaining = np.argwhere(grid == 0)
+            remaining = np.argwhere(grid == FLOOR)
             if len(self._flood(grid, remaining[0])) != len(remaining):
                 grid[r, c] = 0
         return grid
 
     @staticmethod
     def _line_cells(a, b):
-        """Integer grid line; wall cells block sight beyond themselves."""
         r0, c0 = a
         r1, c1 = b
         steps = max(abs(r1 - r0), abs(c1 - c0))
         if steps == 0:
             return [(r0, c0)]
-        return [(round(r0 + (r1 - r0) * i / steps),
-                 round(c0 + (c1 - c0) * i / steps)) for i in range(steps + 1)]
+        cells = []
+        for step in range(steps + 1):
+            row = round(r0 + (r1 - r0) * step / steps)
+            column = round(c0 + (c1 - c0) * step / steps)
+            cells.append((row, column))
+        return cells
 
     def _sense(self):
-        """Reveal a local square region without seeing through walls."""
         r0, c0 = self.position
         radius = self.sensor_radius
         n = self.grid_size
@@ -108,13 +116,13 @@ class ExplorationEnv(gym.Env):
             for c in range(max(0, c0 - radius), min(n, c0 + radius + 1)):
                 for rr, cc in self._line_cells((r0, c0), (r, c)):
                     self.known[rr, cc] = self.grid[rr, cc]
-                    if self.grid[rr, cc] == 1:
+                    if self.grid[rr, cc] == WALL:
                         break
 
     def _observation(self):
         obs = self.known.copy()
-        obs[self.visited] = 2
-        obs[self.position] = 3
+        obs[self.visited] = VISITED
+        obs[self.position] = ROBOT
         return obs
 
     def _info(self, newly_discovered=0):
@@ -132,13 +140,15 @@ class ExplorationEnv(gym.Env):
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
         self.grid = self._generate_map()
-        floors = np.argwhere(self.grid == 0)
+        floors = np.argwhere(self.grid == FLOOR)
         self.reachable_free = len(floors)
         self.position = tuple(map(int, floors[self.np_random.integers(len(floors))]))
-        self.known = np.full(self.grid.shape, -1, dtype=np.int8)
+        self.known = np.full(self.grid.shape, UNKNOWN, dtype=np.int8)
         self.visited = np.zeros(self.grid.shape, dtype=bool)
         self.visited[self.position] = True
-        self.steps = self.collisions = self.redundant_moves = 0
+        self.steps = 0
+        self.collisions = 0
+        self.redundant_moves = 0
         self.path = [self.position]
         self._sense()
         return self._observation(), self._info()
@@ -151,8 +161,9 @@ class ExplorationEnv(gym.Env):
         r, c = self.position
         nr, nc = r + dr, c + dc
         old_known_free = int(np.count_nonzero(self.known == 0))
-        reward = -0.01  # discourage slow exploration
-        if not (0 <= nr < self.grid_size and 0 <= nc < self.grid_size) or self.grid[nr, nc] == 1:
+        reward = -0.01
+        inside_map = 0 <= nr < self.grid_size and 0 <= nc < self.grid_size
+        if not inside_map or self.grid[nr, nc] == WALL:
             self.collisions += 1
             reward -= 0.20
         else:
@@ -173,18 +184,17 @@ class ExplorationEnv(gym.Env):
         return self._observation(), float(reward), terminated, truncated, info
 
     def render(self, show_true_map=False, ax=None):
-        """Returns (fig, ax). For notebooks, call plt.show() afterward."""
         import matplotlib.pyplot as plt
         from matplotlib.colors import BoundaryNorm, ListedColormap
         if self.grid is None:
             raise RuntimeError("Call reset() before render().")
         values = self.grid.copy() if show_true_map else self._observation()
         if show_true_map:
-            # Convert ground truth into same display labels.
+
             values = np.where(values == 1, 1, 0).astype(np.int8)
             values[self.position] = 3
-        # -1 unknown=dark; 0 free=cream; 1 wall=charcoal;
-        # 2 visited=light blue; 3 robot=orange
+
+
         palette = ListedColormap(["#89939d", "#f4f1e8", "#263140", "#90c7dc", "#f0833c"])
         norm = BoundaryNorm([-1.5, -0.5, 0.5, 1.5, 2.5, 3.5], palette.N)
         if ax is None:

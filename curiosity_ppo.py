@@ -3,7 +3,6 @@ import csv
 import random
 from collections import deque
 from pathlib import Path
-
 import gymnasium as gym
 import matplotlib.pyplot as plt
 import numpy as np
@@ -14,24 +13,19 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.env_checker import check_env
 from stable_baselines3.common.monitor import Monitor
+from robot_exploration_env import ExplorationEnv
 
-from exploration_simulation import ExplorationEnv
 
-
-# Known map values -1,0,1,2,3 are encoded as 5 one-hot channels.
-# No ground-truth map is ever passed to PPO or ICM.
 class OneHotMapObservation(gym.ObservationWrapper):
     def __init__(self, env):
         super().__init__(env)
-        h, w = env.observation_space.shape
-        self.observation_space = gym.spaces.Box(
-            low=0.0, high=1.0, shape=(5, h, w), dtype=np.float32
-        )
+        height, width = env.observation_space.shape
+        self.observation_space = gym.spaces.Box(low=0.0, high=1.0, shape=(5, height, width), dtype=np.float32)
 
     def observation(self, observation):
         indices = observation.astype(np.int64) + 1
-        # 5 channels: unknown, free, wall, visited, current position
-        return np.eye(5, dtype=np.float32)[indices].transpose(2, 0, 1)
+        channels = np.eye(5, dtype=np.float32)[indices]
+        return channels.transpose(2, 0, 1)
 
 
 class IntrinsicCuriosityModule(nn.Module):
@@ -65,26 +59,19 @@ class IntrinsicCuriosityModule(nn.Module):
 
     @torch.no_grad()
     def prediction_errors(self, obs, actions, next_obs):
-        # Reward computed under the current network, before parameter updates.
+
         self.eval()
         _, predicted, target = self.forward(obs, actions, next_obs)
         return (predicted - target).square().mean(dim=1)
 
 
 class CuriosityRewardWrapper(gym.Wrapper):
-    """Adds intrinsic reward online and trains ICM from a replay minibatch.
-
-    PPO is trained with its usual Stable-Baselines3 `.learn()` loop. Each call
-    to step() computes an intrinsic bonus and updates ICM periodically.
-    """
-
     def __init__(self, env, curiosity_weight=0.05, learning_rate=1e-3,
                  batch_size=64, replay_capacity=10000, update_every=32,
                  warmup=128, device="cpu"):
         super().__init__(env)
         self.device = torch.device(device)
-        self.icm = IntrinsicCuriosityModule(env.observation_space.shape,
-                                            env.action_space.n).to(self.device)
+        self.icm = IntrinsicCuriosityModule(env.observation_space.shape, env.action_space.n).to(self.device)
         self.optimizer = torch.optim.Adam(self.icm.parameters(), lr=learning_rate)
         self.weight = float(curiosity_weight)
         self.batch_size = int(batch_size)
@@ -95,7 +82,7 @@ class CuriosityRewardWrapper(gym.Wrapper):
         self.total_steps = 0
         self.training_enabled = True
         self.last_icm_loss = None
-        # Running scale prevents an arbitrarily large early bonus dominating PPO.
+
         self.mean_error = 0.0
         self.error_updates = 0
 
@@ -111,7 +98,7 @@ class CuriosityRewardWrapper(gym.Wrapper):
         action_tensor = torch.as_tensor([int(action)], dtype=torch.long, device=self.device)
         error = float(self.icm.prediction_errors(state_tensor, action_tensor, next_tensor).item())
 
-        # Exponential moving average with warmup bias correction for reward scale.
+
         self.error_updates += 1
         self.mean_error = 0.99 * self.mean_error + 0.01 * error
         corrected_scale = self.mean_error / (1.0 - 0.99 ** self.error_updates)
@@ -121,8 +108,9 @@ class CuriosityRewardWrapper(gym.Wrapper):
         if self.training_enabled:
             self.replay.append((self.obs.copy(), int(action), next_obs.copy()))
             self.total_steps += 1
-            if len(self.replay) >= max(self.warmup, self.batch_size) and \
-                    self.total_steps % self.update_every == 0:
+            enough_samples = len(self.replay) >= max(self.warmup, self.batch_size)
+            update_due = self.total_steps % self.update_every == 0
+            if enough_samples and update_due:
                 self._update_icm()
         self.obs = next_obs.copy()
         info = dict(info)
@@ -135,12 +123,9 @@ class CuriosityRewardWrapper(gym.Wrapper):
     def _update_icm(self):
         indices = np.random.choice(len(self.replay), size=self.batch_size, replace=False)
         samples = [self.replay[int(i)] for i in indices]
-        obs = torch.as_tensor(np.stack([s[0] for s in samples]),
-                              dtype=torch.float32, device=self.device)
-        actions = torch.as_tensor([s[1] for s in samples],
-                                  dtype=torch.long, device=self.device)
-        next_obs = torch.as_tensor(np.stack([s[2] for s in samples]),
-                                   dtype=torch.float32, device=self.device)
+        obs = torch.as_tensor(np.stack([s[0] for s in samples]), dtype=torch.float32, device=self.device)
+        actions = torch.as_tensor([s[1] for s in samples], dtype=torch.long, device=self.device)
+        next_obs = torch.as_tensor(np.stack([s[2] for s in samples]), dtype=torch.float32, device=self.device)
         self.icm.train()
         action_logits, prediction, next_feature = self.icm(obs, actions, next_obs)
         inverse_loss = F.cross_entropy(action_logits, actions)
@@ -235,7 +220,7 @@ def evaluate(args):
     output = Path(args.output_dir)
     output.mkdir(parents=True, exist_ok=True)
     model = PPO.load(str(path), device=args.device)
-    # Pure environment: no curiosity rewards during evaluation.
+
     env = make_env(args, curiosity=False)
     rows = []
     for episode in range(args.episodes):

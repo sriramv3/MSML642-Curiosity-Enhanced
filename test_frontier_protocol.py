@@ -1,4 +1,5 @@
 import unittest
+from importlib.util import find_spec
 import numpy as np
 from frontier_policy import bfs_action, find_frontiers, MOVES
 from evaluation_protocol import (TRAIN_MAPS, TUNING_MAPS, TEST_MAPS,
@@ -49,12 +50,12 @@ class TestProtocol(unittest.TestCase):
             validate_protocol((1, 2), (2, 3), (4, 5))
 
     def test_equal_budget_manifest(self):
-        m = manifest()
-        self.assertEqual(m['ppo_timesteps_per_variant_per_seed'], 30720)
-        self.assertEqual(m['environment']['target_coverage'], 0.95)
+        settings = manifest()
+        self.assertEqual(settings['ppo_timesteps_per_variant_per_seed'], 30720)
+        self.assertEqual(settings['environment']['target_coverage'], 0.95)
 
 class TestIntegration(unittest.TestCase):
-    @unittest.skipUnless(__import__('importlib').util.find_spec('gymnasium'),
+    @unittest.skipUnless(find_spec('gymnasium'),
                          'gymnasium is not installed')
     def test_real_environment_coverage_and_step_limit(self):
         from exploration_simulation import ExplorationEnv
@@ -66,7 +67,7 @@ class TestIntegration(unittest.TestCase):
                 first_position = env.position
 
                 grid = env.grid.copy()
-                env.reset(seed=seed)
+                observation, info = env.reset(seed=seed)
                 self.assertTrue(np.array_equal(grid, env.grid))
                 self.assertEqual(first_position, env.position)
                 while info['coverage'] < env.target_coverage and info['steps'] < env.max_steps:
@@ -78,9 +79,10 @@ class TestIntegration(unittest.TestCase):
                         break
                 self.assertEqual(info['collisions'], 0)
                 self.assertLessEqual(info['steps'], env.max_steps)
-                self.assertTrue(info['coverage'] >= env.target_coverage or
-                                info['steps'] == env.max_steps or
-                                bfs_action(observation) is None)
+                reached_target = info["coverage"] >= env.target_coverage
+                reached_step_limit = info["steps"] == env.max_steps
+                no_frontier = bfs_action(observation) is None
+                self.assertTrue(reached_target or reached_step_limit or no_frontier)
             finally:
                 env.close()
 

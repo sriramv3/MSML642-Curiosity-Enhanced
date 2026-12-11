@@ -1,11 +1,9 @@
 import argparse
 import csv
 from pathlib import Path
-
 import matplotlib.pyplot as plt
 import numpy as np
-
-from exploration_simulation import ExplorationEnv
+from robot_exploration_env import ExplorationEnv
 from frontier_policy import FrontierExplorer
 
 
@@ -21,24 +19,25 @@ def evaluate(args):
     )
 
     rows = []
+    agent = FrontierExplorer()
 
     try:
         for episode in range(args.episodes):
             seed = args.test_seed + episode
-            obs, info = env.reset(seed=seed)
-            agent = FrontierExplorer()
+            observation, info = env.reset(seed=seed)
 
             done = info["coverage"] >= args.target_coverage
 
             while not done:
-                action = agent.act(obs)
+                action = agent.act(observation)
 
                 if action is None:
                     break
 
-                obs, _, terminated, truncated, info = env.step(action)
+                observation, _, terminated, truncated, info = env.step(action)
                 done = terminated or truncated
 
+            reached_target = info["coverage"] >= args.target_coverage
             row = {
                 "algorithm": "frontier",
                 "seed": seed,
@@ -46,9 +45,7 @@ def evaluate(args):
                 "steps": info["steps"],
                 "collisions": info["collisions"],
                 "redundant_moves": info["redundant_moves"],
-                "success": int(
-                    info["coverage"] >= args.target_coverage
-                ),
+                "success": int(reached_target),
             }
 
             rows.append(row)

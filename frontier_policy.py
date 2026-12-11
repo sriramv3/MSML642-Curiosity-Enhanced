@@ -2,28 +2,39 @@ from collections import deque
 import numpy as np
 
 MOVES = ((-1, 0), (1, 0), (0, -1), (0, 1))
-FREE = (0, 2, 3)
+UNKNOWN = -1
+ROBOT = 3
+FREE = (0, 2, ROBOT)
 
 
 def neighbors(position, shape):
-    r, c = position
-    for action, (dr, dc) in enumerate(MOVES):
-        nr, nc = r + dr, c + dc
-        if 0 <= nr < shape[0] and 0 <= nc < shape[1]:
-            yield action, (nr, nc)
+    row, column = position
+    height, width = shape
+    for action, (row_change, column_change) in enumerate(MOVES):
+        next_row = row + row_change
+        next_column = column + column_change
+        if 0 <= next_row < height and 0 <= next_column < width:
+            yield action, (next_row, next_column)
 
 
 def find_frontiers(observation):
     obs = np.asarray(observation)
     if obs.ndim != 2:
         raise ValueError('Expected a 2D occupancy grid')
-    return {tuple(map(int, cell)) for cell in np.argwhere(np.isin(obs, FREE))
-            if any(obs[nxt] == -1 for _, nxt in neighbors(tuple(cell), obs.shape))}
+    frontiers = set()
+    free_cells = np.argwhere(np.isin(obs, FREE))
+    for row, column in free_cells:
+        position = (int(row), int(column))
+        for _, neighbor in neighbors(position, obs.shape):
+            if obs[neighbor] == UNKNOWN:
+                frontiers.add(position)
+                break
+    return frontiers
 
 
 def bfs_action(observation):
     obs = np.asarray(observation)
-    positions = np.argwhere(obs == 3)
+    positions = np.argwhere(obs == ROBOT)
     if len(positions) != 1:
         raise ValueError('Observation must contain exactly one robot location (3)')
     start = tuple(map(int, positions[0]))
@@ -37,7 +48,10 @@ def bfs_action(observation):
         for action, nxt in neighbors(current, obs.shape):
             if nxt not in visited and obs[nxt] in FREE:
                 visited.add(nxt)
-                queue.append((nxt, action if first_action is None else first_action))
+                if first_action is None:
+                    queue.append((nxt, action))
+                else:
+                    queue.append((nxt, first_action))
     return None
 
 
